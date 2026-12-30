@@ -1,0 +1,21 @@
+{
+  "name": "سكينة — القرآن والأذكار ومواقيت الصلاة",
+  "short_name": "سكينة",
+  "description": "تطبيق مسلم متكامل: تلاوات القرآن الكريم، المصحف والتفسير الميسر، حصن المسلم والأذكار، المسبحة الإلكترونية، ومواقيت الصلاة.",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#F8F6F0",
+  "theme_color": "#0F5132",
+  "categories": ["lifestyle", "books", "education"],
+  "icons": [
+    {
+      "src": "./icon-512.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any maskable"
+    }
+  ]
+}
