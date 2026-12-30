@@ -1087,3 +1087,141 @@ input[type='range'].sakina-range {
 .view-enter {
   animation: fadeIn 0.2s ease;
 }
+
+
+/* True OLED Pure Black Theme (for iPhone & OLED Night Reading) */
+[data-theme='oled'] {
+  --bg-canvas: #000000;
+  --bg-surface: #0A0D0B;
+  --bg-subtle: #141916;
+  --bg-elevated: #0E1210;
+  --bg-hero: linear-gradient(145deg, #0D2D1D 0%, #06180F 65%, #020A06 100%);
+
+  --ink-primary: #ECE8DF;
+  --ink-secondary: #98A69E;
+  --ink-muted: #6C7B73;
+  --ink-on-hero: #F4F1EA;
+  --ink-on-hero-muted: rgba(244, 241, 234, 0.72);
+
+  --emerald: #38B37B;
+  --emerald-hover: #48C78D;
+  --emerald-soft: rgba(56, 179, 123, 0.14);
+  --emerald-soft-strong: rgba(56, 179, 123, 0.24);
+
+  --gold: #D6AE60;
+  --gold-bright: #E6C47E;
+  --gold-soft: rgba(214, 174, 96, 0.16);
+
+  --border-subtle: rgba(236, 232, 223, 0.09);
+  --border-strong: rgba(236, 232, 223, 0.18);
+}
+
+/* Dedicated Mushaf Reading Paper Themes */
+.mushaf-paper-sepia {
+  background: #FBF6E9 !important;
+  color: #1F1A12 !important;
+  border-color: rgba(130, 102, 54, 0.22) !important;
+}
+.mushaf-paper-sepia .quran-text {
+  color: #1F1A12;
+}
+.mushaf-paper-sepia .bismillah-header {
+  color: #0F5132;
+  border-bottom-color: rgba(130, 102, 54, 0.16);
+}
+
+.mushaf-paper-light {
+  background: #FFFFFF !important;
+  color: #14211B !important;
+  border-color: rgba(20, 33, 27, 0.1) !important;
+}
+.mushaf-paper-light .quran-text {
+  color: #14211B;
+}
+
+.mushaf-paper-oled {
+  background: #000000 !important;
+  color: #EAE5DA !important;
+  border-color: rgba(234, 229, 218, 0.16) !important;
+}
+.mushaf-paper-oled .quran-text {
+  color: #EAE5DA;
+}
+.mushaf-paper-oled .bismillah-header {
+  color: #D6AE60;
+  border-bottom-color: rgba(234, 229, 218, 0.12);
+}
+
+/* Adhkar Focus Mode Stage */
+.focus-dhikr-card {
+  position: relative;
+  min-height: 360px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xl);
+  padding: 28px 22px 24px;
+  box-shadow: var(--shadow-md);
+  cursor: pointer;
+  user-select: none;
+  transition: transform 0.12s ease, border-color 0.25s ease, background-color 0.25s ease;
+}
+
+.focus-dhikr-card:active {
+  transform: scale(0.985);
+}
+
+.focus-dhikr-card.just-finished {
+  border-color: var(--emerald);
+  background: color-mix(in srgb, var(--bg-surface) 88%, var(--emerald-soft));
+}
+
+.focus-counter-ring-btn {
+  position: relative;
+  width: 108px;
+  height: 108px;
+  border-radius: 50%;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  margin: 14px auto 4px;
+  box-shadow: var(--shadow-sm);
+}
+
+/* Live Qibla Alignment State */
+.qibla-compass-wrap {
+  transition: transform 0.12s linear;
+  transform-origin: center;
+}
+
+.qibla-aligned-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-radius: var(--radius-full);
+  background: var(--emerald);
+  color: #FFFFFF;
+  font-size: 0.84rem;
+  font-weight: 700;
+  margin-bottom: 12px;
+}
+
+/* Smart Spotlight Card (Friday Kahf / Night Mulk) */
+.spotlight-card {
+  background: linear-gradient(135deg, color-mix(in srgb, var(--gold-soft) 90%, var(--bg-surface)), var(--bg-surface));
+  border: 1px solid color-mix(in srgb, var(--gold) 35%, transparent);
+  border-radius: var(--radius-lg);
+  padding: 18px 20px;
+  margin-bottom: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}

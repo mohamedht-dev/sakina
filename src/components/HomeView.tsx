@@ -1,11 +1,14 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   BookOpen,
+  Check,
   ChevronLeft,
+  Flame,
   Headphones,
   MapPin,
   Moon,
   Play,
+  Plus,
   Radio,
   Sparkles,
   Sun,
@@ -20,12 +23,25 @@ import {
 } from '../services/api';
 import type { CityOption, PrayerDataResponse, PrayerTimings, TabId } from '../types';
 
+export interface KhatmahState {
+  currentPage: number; // 1..604
+  dailyGoalPages: number; // e.g., 4, 10, 20
+  todayPages: number;
+  todayDate: string;
+  streakDays: number;
+  lastCompletedDate: string | null;
+}
+
 interface HomeViewProps {
   city: CityOption;
   prayerData: PrayerDataResponse | null;
   now: Date;
   lastReadSurahId: number;
   adhkarProgress: Record<string, number>;
+  khatmah: KhatmahState;
+  onLogWirdPages: (pages: number) => void;
+  onChangeWirdGoal: (goalPages: number) => void;
+  onResetKhatmah: () => void;
   onNavigate: (tab: TabId) => void;
   onOpenSurah: (surahId: number) => void;
   onOpenAdhkarCollection: (collectionId: string) => void;
@@ -80,6 +96,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
   now,
   lastReadSurahId,
   adhkarProgress,
+  khatmah,
+  onLogWirdPages,
+  onChangeWirdGoal,
+  onResetKhatmah,
   onNavigate,
   onOpenSurah,
   onOpenAdhkarCollection,
@@ -87,8 +107,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
 }) => {
   const { track, playSurah, playRadio, togglePlay } = useAudio();
   const { featured } = useMemo(() => getAllAdhkarCollections(), []);
+  const [showGoalPicker, setShowGoalPicker] = useState(false);
 
-  const isMorning = now.getHours() < 15;
+  const hour = now.getHours();
+  const isFriday = now.getDay() === 5;
+  const isNight = hour >= 20 || hour < 4;
+  const isMorning = hour < 15;
+
   const contextualAdhkar = useMemo(
     () => featured.find((c) => c.id === (isMorning ? 'sabah' : 'massa')) || featured[0],
     [featured, isMorning]
@@ -110,6 +135,27 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const nextPrayer = prayerData ? computeNextPrayer(prayerData.timings, now) : null;
   const lastReadSurah = getSurahById(lastReadSurahId);
   const dailyAyah = DAILY_AYAHS[now.getDate() % DAILY_AYAHS.length];
+
+  // Smart Contextual Surah Spotlight: Friday -> Al-Kahf, Night -> Al-Mulk
+  const spotlight = isFriday
+    ? {
+        surahId: 18,
+        badge: 'نور يوم الجمعة',
+        title: 'سورة الكهف',
+        desc: 'من قرأ سورة الكهف في يوم الجمعة أضاء له من النور ما بين الجمعتين.',
+      }
+    : isNight
+    ? {
+        surahId: 67,
+        badge: 'وِرد ما قبل النوم',
+        title: 'سورة الملك',
+        desc: 'سورة في القرآن ثلاثون آية شفعت لصاحبها — اقرأها أو استمع لها قبل النوم.',
+      }
+    : null;
+
+  const khatmahPct = Math.min(100, Math.round((khatmah.currentPage / 604) * 100));
+  const dailyWirdPct = Math.min(100, Math.round((khatmah.todayPages / Math.max(1, khatmah.dailyGoalPages)) * 100));
+  const dailyWirdDone = khatmah.todayPages >= khatmah.dailyGoalPages;
 
   return (
     <div className="view-enter">
@@ -162,6 +208,168 @@ export const HomeView: React.FC<HomeViewProps> = ({
         )}
       </section>
 
+      {/* Smart Time/Day Spotlight (Al-Kahf on Friday / Al-Mulk at Night) */}
+      {spotlight && (
+        <div className="spotlight-card">
+          <div style={{ flex: 1, minWidth: 200 }}>
+            <span className="live-tag" style={{ marginBottom: 6 }}>
+              {spotlight.badge}
+            </span>
+            <div style={{ fontWeight: 700, fontSize: '1.08rem', marginBottom: 2 }}>{spotlight.title}</div>
+            <div style={{ fontSize: '0.82rem', color: 'var(--ink-secondary)' }}>{spotlight.desc}</div>
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              className="btn-primary"
+              style={{ padding: '9px 14px', fontSize: '0.84rem' }}
+              onClick={() => onOpenSurah(spotlight.surahId)}
+            >
+              <BookOpen size={15} />
+              <span>قراءة</span>
+            </button>
+            <button
+              type="button"
+              className="btn-soft"
+              style={{ padding: '9px 14px', fontSize: '0.84rem' }}
+              onClick={() => {
+                const rec = FALLBACK_RECITERS[0];
+                playSurah(rec, rec.moshaf[0], spotlight.surahId);
+              }}
+            >
+              <Headphones size={15} />
+              <span>استماع</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Calm Daily Wird & Khatmah Tracker */}
+      <div className="card" style={{ marginBottom: 14, padding: '18px 18px' }}>
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            marginBottom: 10,
+          }}
+        >
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span style={{ fontWeight: 700, fontSize: '1rem' }}>وِرد الختمة اليومي</span>
+              {khatmah.streakDays > 0 && (
+                <span className="live-tag" style={{ gap: 4 }}>
+                  <Flame size={13} /> {khatmah.streakDays} {khatmah.streakDays > 2 ? 'أيام' : 'يوم'}
+                </span>
+              )}
+            </div>
+            <div style={{ fontSize: '0.8rem', color: 'var(--ink-muted)', marginTop: 2 }}>
+              وصلت للصفحة {khatmah.currentPage} من 604 ({khatmahPct}% من الختمة)
+            </div>
+          </div>
+
+          <button
+            type="button"
+            className="btn-ghost"
+            style={{ fontSize: '0.78rem' }}
+            onClick={() => setShowGoalPicker((v) => !v)}
+          >
+            الهدف: {khatmah.dailyGoalPages} صفحة/يوم
+          </button>
+        </div>
+
+        {showGoalPicker && (
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              gap: 6,
+              marginBottom: 12,
+              padding: '10px 12px',
+              borderRadius: 'var(--radius-md)',
+              background: 'var(--bg-subtle)',
+            }}
+          >
+            {[
+              { pages: 4, label: '4 صفحات (خفيف)' },
+              { pages: 10, label: '10 صفحات (ختمة شهرين)' },
+              { pages: 20, label: '20 صفحة (ختمة شهر)' },
+            ].map((opt) => (
+              <button
+                key={opt.pages}
+                type="button"
+                className={`chip ${khatmah.dailyGoalPages === opt.pages ? 'active' : ''}`}
+                style={{ fontSize: '0.78rem', padding: '5px 11px' }}
+                onClick={() => {
+                  onChangeWirdGoal(opt.pages);
+                  setShowGoalPicker(false);
+                }}
+              >
+                {opt.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              className="btn-ghost"
+              style={{ fontSize: '0.76rem', marginRight: 'auto' }}
+              onClick={() => {
+                onResetKhatmah();
+                setShowGoalPicker(false);
+              }}
+            >
+              بدء ختمة جديدة
+            </button>
+          </div>
+        )}
+
+        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', marginBottom: 5 }}>
+          <span style={{ color: 'var(--ink-secondary)' }}>
+            {dailyWirdDone ? (
+              <span style={{ color: 'var(--emerald)', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <Check size={14} /> أتممت وِرد اليوم ({khatmah.todayPages} صفحة)
+              </span>
+            ) : (
+              `قرأت اليوم ${khatmah.todayPages} من ${khatmah.dailyGoalPages} صفحة`
+            )}
+          </span>
+          <span style={{ fontWeight: 700, color: 'var(--emerald)' }}>{dailyWirdPct}%</span>
+        </div>
+
+        <div className="progress-bar" style={{ marginBottom: 12 }}>
+          <div className="progress-bar-fill" style={{ width: `${dailyWirdPct}%` }} />
+        </div>
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+          <button
+            type="button"
+            className="btn-soft"
+            style={{ flex: 1, fontSize: '0.82rem', padding: '8px 12px' }}
+            onClick={() => onLogWirdPages(4)}
+          >
+            <Plus size={14} /> 4 صفحات (بعد صلاة)
+          </button>
+          <button
+            type="button"
+            className="btn-soft"
+            style={{ fontSize: '0.82rem', padding: '8px 12px' }}
+            onClick={() => onLogWirdPages(1)}
+          >
+            <Plus size={14} /> صفحة
+          </button>
+          <button
+            type="button"
+            className="btn-primary"
+            style={{ fontSize: '0.82rem', padding: '8px 14px' }}
+            onClick={() => onOpenSurah(lastReadSurahId)}
+          >
+            افتح المصحف
+          </button>
+        </div>
+      </div>
+
       {/* Contextual Daily Adhkar Banner */}
       {contextualAdhkar && (
         <div
@@ -188,7 +396,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               <div>
                 <div style={{ fontWeight: 700, fontSize: '1.02rem' }}>{contextualAdhkar.title}</div>
                 <div style={{ fontSize: '0.8rem', color: 'var(--ink-muted)' }}>
-                  أتممت {adhkarStats.done} من {adhkarStats.total} ذكراً اليوم
+                  أتممت {adhkarStats.done} من {adhkarStats.total} ذكراً اليوم (وضع التركيز)
                 </div>
               </div>
             </div>
@@ -245,7 +453,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               togglePlay();
             } else {
               const reciter = FALLBACK_RECITERS[0];
-              playSurah(reciter, reciter.moshaf[0], 18); // سورة الكهف
+              playSurah(reciter, reciter.moshaf[0], 18);
             }
           }}
         >
@@ -289,11 +497,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       {/* Ayah of the Day */}
       <div className="section-header">
         <h2 className="section-title">آية وسكينة</h2>
-        <button
-          type="button"
-          className="section-action"
-          onClick={() => onOpenSurah(dailyAyah.surahId)}
-        >
+        <button type="button" className="section-action" onClick={() => onOpenSurah(dailyAyah.surahId)}>
           اقرأ التفسير <ChevronLeft size={15} />
         </button>
       </div>

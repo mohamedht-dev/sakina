@@ -1,5 +1,6 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CheckCircle2,
   Compass,
   MapPin,
   Navigation,
@@ -37,7 +38,7 @@ const DEFAULT_PHRASES = [
   'لَا حَوْلَ وَلَا قُوَّةَ إِلَّا بِاللَّهِ',
 ];
 
-const TARGET_OPTIONS = [33, 100, 1000, 0]; // 0 = مفتوح
+const TARGET_OPTIONS = [33, 100, 1000, 0];
 
 const MISBAHA_STORAGE_KEY = 'sakina_misbaha_state_v1';
 
@@ -94,6 +95,14 @@ export const MisbahaPrayersView: React.FC<MisbahaPrayersViewProps> = ({
   const [showAddPhrase, setShowAddPhrase] = useState(false);
   const audioCtxRef = useRef<AudioContext | null>(null);
 
+  // Live Qibla Compass Sensor state (iOS Safari + Android)
+  const [compassActive, setCompassActive] = useState(false);
+  const [deviceHeading, setDeviceHeading] = useState<number | null>(null);
+  const [compassError, setCompassError] = useState<string | null>(null);
+  const wasAlignedRef = useRef(false);
+
+  const qiblaAngle = calculateQiblaAngle(city.lat, city.lng);
+
   const persist = (next: MisbahaPersisted) => {
     setState(next);
     try {
@@ -106,7 +115,9 @@ export const MisbahaPrayersView: React.FC<MisbahaPrayersViewProps> = ({
   const playSoftTick = (isMilestone: boolean) => {
     if (!state.soundOn) return;
     try {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return;
       if (!audioCtxRef.current) audioCtxRef.current = new AudioCtx();
       const ctx = audioCtxRef.current;
@@ -158,6 +169,75 @@ export const MisbahaPrayersView: React.FC<MisbahaPrayersViewProps> = ({
     setShowAddPhrase(false);
   };
 
+  const enableLiveCompass = async () => {
+    setCompassError(null);
+    if (typeof window === 'undefined' || !('DeviceOrientationEvent' in window)) {
+      setCompassError('هذا الجهاز لا يدعم حساس البوصلة، يمكنك الاعتماد على الزاوية الموضحة أعلاه.');
+      return;
+    }
+    try {
+      const DOE = DeviceOrientationEvent as unknown as {
+        requestPermission?: () => Promise<'granted' | 'denied'>;
+      };
+      if (typeof DOE.requestPermission === 'function') {
+        const perm = await DOE.requestPermission();
+        if (perm !== 'granted') {
+          setCompassError('يرجى السماح بالوصول إلى حساس الاتجاهات في إعدادات Safari لتشغيل البوصلة الحية.');
+          return;
+        }
+      }
+      setCompassActive(true);
+    } catch {
+      setCompassError('تعذّر تشغيل حساس البوصلة على هذا المتصفح.');
+    }
+  };
+
+  useEffect(() => {
+    if (!compassActive) return;
+
+    const handleOrientation = (ev: DeviceOrientationEvent) => {
+      const iosHeading = (ev as DeviceOrientationEvent & { webkitCompassHeading?: number })
+        .webkitCompassHeading;
+      let heading: number | null = null;
+      if (typeof iosHeading === 'number' && !Number.isNaN(iosHeading)) {
+        heading = iosHeading;
+      } else if (typeof ev.alpha === 'number' && !Number.isNaN(ev.alpha)) {
+        heading = (360 - ev.alpha) % 360;
+      }
+      if (heading !== null) {
+        setDeviceHeading(Math.round(heading));
+      }
+    };
+
+    window.addEventListener('deviceorientationabsolute', handleOrientation as EventListener, true);
+    window.addEventListener('deviceorientation', handleOrientation, true);
+    return () => {
+      window.removeEventListener('deviceorientationabsolute', handleOrientation as EventListener, true);
+      window.removeEventListener('deviceorientation', handleOrientation, true);
+    };
+  }, [compassActive]);
+
+  // Alignment calculation when live sensor is active
+  const angularDiff = useMemo(() => {
+    if (deviceHeading === null) return null;
+    return ((qiblaAngle - deviceHeading + 540) % 360) - 180;
+  }, [deviceHeading, qiblaAngle]);
+
+  const isAligned = angularDiff !== null && Math.abs(angularDiff) <= 5;
+
+  useEffect(() => {
+    if (isAligned && !wasAlignedRef.current) {
+      if ('vibrate' in navigator) {
+        try {
+          navigator.vibrate(25);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    wasAlignedRef.current = isAligned;
+  }, [isAligned]);
+
   const allPhrases = useMemo(
     () => [...state.customPhrases, ...DEFAULT_PHRASES],
     [state.customPhrases]
@@ -167,12 +247,15 @@ export const MisbahaPrayersView: React.FC<MisbahaPrayersViewProps> = ({
   const ringCircumference = 2 * Math.PI * ringRadius;
   const ringRatio =
     state.target > 0
-      ? Math.min(1, (state.count % state.target === 0 && state.count > 0 ? state.target : state.count % state.target) / state.target)
+      ? Math.min(
+          1,
+          (state.count % state.target === 0 && state.count > 0 ? state.target : state.count % state.target) /
+            state.target
+        )
       : Math.min(1, (state.count % 33) / 33);
   const ringOffset = ringCircumference * (1 - ringRatio);
 
   const nextPrayer = prayerData ? computeNextPrayer(prayerData.timings, now) : null;
-  const qiblaAngle = calculateQiblaAngle(city.lat, city.lng);
 
   const prayerRows: Array<{ key: keyof PrayerTimings; label: string }> = [
     { key: 'Fajr', label: 'الفجر' },
@@ -183,12 +266,15 @@ export const MisbahaPrayersView: React.FC<MisbahaPrayersViewProps> = ({
     { key: 'Isha', label: 'العشاء' },
   ];
 
+  // Dial rotation: if live sensor active, rotate whole rose by -deviceHeading so top points where phone faces
+  const dialRotation = deviceHeading !== null ? -deviceHeading : 0;
+
   return (
     <div className="view-enter">
       <div style={{ marginBottom: 16 }}>
         <h1 style={{ margin: '0 0 4px', fontSize: '1.45rem', fontWeight: 700 }}>المسبحة والمواقيت</h1>
         <p style={{ margin: 0, fontSize: '0.86rem', color: 'var(--ink-secondary)' }}>
-          مسبحة إلكترونية هادئة، ومواقيت الصلاة بتقويم أم القرى مع اتجاه القبلة
+          مسبحة إلكترونية هادئة، ومواقيت الصلاة بتقويم أم القرى مع بوصلة القبلة الحية
         </p>
       </div>
 
@@ -211,7 +297,6 @@ export const MisbahaPrayersView: React.FC<MisbahaPrayersViewProps> = ({
 
       {subTab === 'misbaha' && (
         <div>
-          {/* Phrase Selector Chips */}
           <div className="chip-scroll" style={{ marginBottom: 12 }}>
             <button
               type="button"
@@ -249,16 +334,8 @@ export const MisbahaPrayersView: React.FC<MisbahaPrayersViewProps> = ({
             </form>
           )}
 
-          {/* Main Sculptural Misbaha Card */}
           <div className="card" style={{ textAlign: 'center', padding: '22px 18px' }}>
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                marginBottom: 10,
-              }}
-            >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
               <div style={{ display: 'flex', gap: 6 }}>
                 {TARGET_OPTIONS.map((t) => (
                   <button
@@ -320,14 +397,7 @@ export const MisbahaPrayersView: React.FC<MisbahaPrayersViewProps> = ({
                   viewBox="0 0 230 230"
                   style={{ position: 'absolute', inset: 0, transform: 'rotate(-90deg)' }}
                 >
-                  <circle
-                    cx="115"
-                    cy="115"
-                    r={ringRadius}
-                    fill="none"
-                    stroke="var(--bg-subtle)"
-                    strokeWidth="7"
-                  />
+                  <circle cx="115" cy="115" r={ringRadius} fill="none" stroke="var(--bg-subtle)" strokeWidth="7" />
                   <circle
                     cx="115"
                     cy="115"
@@ -348,27 +418,14 @@ export const MisbahaPrayersView: React.FC<MisbahaPrayersViewProps> = ({
               </button>
             </div>
 
-            {/* Daily & Lifetime Stats */}
             <div className="grid-2" style={{ marginTop: 6 }}>
-              <div
-                style={{
-                  background: 'var(--bg-subtle)',
-                  borderRadius: 'var(--radius-md)',
-                  padding: '12px 14px',
-                }}
-              >
+              <div style={{ background: 'var(--bg-subtle)', borderRadius: 'var(--radius-md)', padding: '12px 14px' }}>
                 <div style={{ fontSize: '0.78rem', color: 'var(--ink-muted)' }}>تسبيحات اليوم</div>
                 <div style={{ fontSize: '1.3rem', fontWeight: 700, color: 'var(--emerald)' }}>
                   {state.todayTotal.toLocaleString('ar-SA')}
                 </div>
               </div>
-              <div
-                style={{
-                  background: 'var(--bg-subtle)',
-                  borderRadius: 'var(--radius-md)',
-                  padding: '12px 14px',
-                }}
-              >
+              <div style={{ background: 'var(--bg-subtle)', borderRadius: 'var(--radius-md)', padding: '12px 14px' }}>
                 <div style={{ fontSize: '0.78rem', color: 'var(--ink-muted)' }}>الإجمالي الكلي</div>
                 <div style={{ fontSize: '1.3rem', fontWeight: 700, color: 'var(--gold)' }}>
                   {state.allTimeTotal.toLocaleString('ar-SA')}
@@ -381,7 +438,6 @@ export const MisbahaPrayersView: React.FC<MisbahaPrayersViewProps> = ({
 
       {subTab === 'prayers' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          {/* City & GPS Control Card */}
           <div className="card">
             <div
               style={{
@@ -403,12 +459,7 @@ export const MisbahaPrayersView: React.FC<MisbahaPrayersViewProps> = ({
                 </div>
               </div>
 
-              <button
-                type="button"
-                className="btn-soft"
-                onClick={onDetectLocation}
-                disabled={isLocating}
-              >
+              <button type="button" className="btn-soft" onClick={onDetectLocation} disabled={isLocating}>
                 <Navigation size={15} />
                 <span>{isLocating ? 'جارٍ التحديد...' : 'موقعي التلقائي'}</span>
               </button>
@@ -428,7 +479,6 @@ export const MisbahaPrayersView: React.FC<MisbahaPrayersViewProps> = ({
             </div>
           </div>
 
-          {/* Prayer Schedule List */}
           {prayerData && (
             <div className="card" style={{ padding: 14 }}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -448,9 +498,7 @@ export const MisbahaPrayersView: React.FC<MisbahaPrayersViewProps> = ({
                       }}
                     >
                       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                        <span style={{ fontWeight: isNext ? 700 : 600, fontSize: '0.98rem' }}>
-                          {row.label}
-                        </span>
+                        <span style={{ fontWeight: isNext ? 700 : 600, fontSize: '0.98rem' }}>{row.label}</span>
                         {isNext && <span className="live-tag">القادمة بعد {nextPrayer?.remainingFormatted}</span>}
                       </div>
                       <span
@@ -490,32 +538,79 @@ export const MisbahaPrayersView: React.FC<MisbahaPrayersViewProps> = ({
             </div>
           )}
 
-          {/* Qibla Direction Visual Compass */}
+          {/* Live Interactive Qibla Compass */}
           <div className="card" style={{ textAlign: 'center' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, marginBottom: 6 }}>
               <Compass size={19} color="var(--gold)" />
-              <h2 className="section-title" style={{ margin: 0 }}>اتجاه القبلة الشريفة</h2>
+              <h2 className="section-title" style={{ margin: 0 }}>بوصلة القبلة الحية</h2>
             </div>
-            <p style={{ margin: '0 0 18px', fontSize: '0.84rem', color: 'var(--ink-secondary)' }}>
-              زاوية القبلة من <strong>{city.nameAr}</strong> هي <strong>{qiblaAngle}°</strong> من الشمال الجغرافي
+            <p style={{ margin: '0 0 12px', fontSize: '0.84rem', color: 'var(--ink-secondary)' }}>
+              زاوية القبلة من <strong>{city.nameAr}</strong>: <strong>{qiblaAngle}°</strong> من الشمال
+              {deviceHeading !== null ? ` • اتجاهك الحالي ${deviceHeading}°` : ''}
             </p>
 
-            <div style={{ display: 'flex', justifyContent: 'center' }}>
-              <svg width="190" height="190" viewBox="0 0 200 200" aria-label={`اتجاه القبلة ${qiblaAngle} درجة`}>
-                <circle cx="100" cy="100" r="90" fill="var(--bg-subtle)" stroke="var(--border-strong)" strokeWidth="2" />
-                <circle cx="100" cy="100" r="74" fill="none" stroke="var(--border-subtle)" strokeDasharray="3 5" />
-                <text x="100" y="24" textAnchor="middle" fill="var(--ink-muted)" fontSize="13" fontWeight="700">ش</text>
-                <text x="100" y="186" textAnchor="middle" fill="var(--ink-muted)" fontSize="12">ج</text>
-                <text x="180" y="104" textAnchor="middle" fill="var(--ink-muted)" fontSize="12">شر</text>
-                <text x="20" y="104" textAnchor="middle" fill="var(--ink-muted)" fontSize="12">غ</text>
+            {isAligned && (
+              <div className="qibla-aligned-pill">
+                <CheckCircle2 size={16} />
+                <span>أنت باتجاه القبلة الشريفة</span>
+              </div>
+            )}
 
-                <g transform={`rotate(${qiblaAngle} 100 100)`}>
-                  <line x1="100" y1="100" x2="100" y2="34" stroke="var(--emerald)" strokeWidth="4" strokeLinecap="round" />
-                  <polygon points="100,26 92,44 108,44" fill="var(--gold)" />
-                  <circle cx="100" cy="100" r="7" fill="var(--emerald)" />
+            {!isAligned && angularDiff !== null && (
+              <div style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--gold)', marginBottom: 12 }}>
+                {angularDiff > 0 ? 'أدر الجوال قليلاً لليمين ↻' : 'أدر الجوال قليلاً لليسار ↺'} (متبقي {Math.abs(Math.round(angularDiff))}°)
+              </div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'center', position: 'relative', marginBottom: 14 }}>
+              <svg width="210" height="210" viewBox="0 0 210 210" aria-label={`بوصلة القبلة ${qiblaAngle} درجة`}>
+                {/* Fixed top phone pointer indicator */}
+                <polygon points="105,4 99,14 111,14" fill={isAligned ? 'var(--emerald)' : 'var(--ink-muted)'} />
+
+                <g
+                  className="qibla-compass-wrap"
+                  style={{ transform: `rotate(${dialRotation}deg)`, transformOrigin: '105px 105px' }}
+                >
+                  <circle
+                    cx="105"
+                    cy="105"
+                    r="86"
+                    fill="var(--bg-subtle)"
+                    stroke={isAligned ? 'var(--emerald)' : 'var(--border-strong)'}
+                    strokeWidth={isAligned ? '3.5' : '2'}
+                  />
+                  <circle cx="105" cy="105" r="70" fill="none" stroke="var(--border-subtle)" strokeDasharray="3 5" />
+                  <text x="105" y="34" textAnchor="middle" fill="#C94A38" fontSize="13" fontWeight="700">ش</text>
+                  <text x="105" y="186" textAnchor="middle" fill="var(--ink-muted)" fontSize="12">ج</text>
+                  <text x="181" y="109" textAnchor="middle" fill="var(--ink-muted)" fontSize="12">شر</text>
+                  <text x="29" y="109" textAnchor="middle" fill="var(--ink-muted)" fontSize="12">غ</text>
+
+                  {/* Kaaba / Qibla Needle */}
+                  <g transform={`rotate(${qiblaAngle} 105 105)`}>
+                    <line x1="105" y1="105" x2="105" y2="38" stroke="var(--emerald)" strokeWidth="4" strokeLinecap="round" />
+                    <polygon points="105,28 96,46 114,46" fill="var(--gold)" />
+                    <circle cx="105" cy="105" r="7" fill="var(--emerald)" />
+                  </g>
                 </g>
               </svg>
             </div>
+
+            {!compassActive ? (
+              <button type="button" className="btn-primary" onClick={() => void enableLiveCompass()}>
+                <Compass size={16} />
+                <span>تفعيل البوصلة الحية بحساس الجوال</span>
+              </button>
+            ) : (
+              <div style={{ fontSize: '0.78rem', color: 'var(--ink-muted)' }}>
+                {deviceHeading === null
+                  ? 'حرّك الجوال بشكل أفقي لمعايرة البوصلة (تعمل على الجوالات المزودة بحساس مغناطيسي).'
+                  : 'البوصلة الحية تعمل الآن — ضع الجوال بشكل أفقي لمحاذاة السهم الذهبي للأعلى.'}
+              </div>
+            )}
+
+            {compassError && (
+              <p style={{ margin: '10px 0 0', fontSize: '0.8rem', color: '#C94A38' }}>{compassError}</p>
+            )}
           </div>
         </div>
       )}

@@ -1,11 +1,19 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { buildSurahAudioUrl, getSurahById } from '../services/api';
+import {
+  getOfflinePlaybackUrl,
+  listOfflineTracks,
+  removeOfflineTrack,
+  saveTrackOffline,
+  type OfflineAudioMeta,
+} from '../services/offlineAudio';
 import type { ActiveTrack, Moshaf, RadioStation, Reciter, RepeatMode } from '../types';
 
 interface AudioContextValue {
   track: ActiveTrack | null;
   isPlaying: boolean;
   isBuffering: boolean;
+  isPlayingOffline: boolean;
   error: string | null;
   currentTime: number;
   duration: number;
@@ -15,7 +23,10 @@ interface AudioContextValue {
   isExpanded: boolean;
   favoriteReciterIds: number[];
   favoriteRadioIds: number[];
+  offlineTracks: OfflineAudioMeta[];
+  downloadingUrls: string[];
   playSurah: (reciter: Reciter, moshaf: Moshaf, surahId: number) => void;
+  playOfflineTrack: (meta: OfflineAudioMeta) => void;
   playRadio: (radio: RadioStation) => void;
   togglePlay: () => void;
   seekTo: (time: number) => void;
@@ -29,6 +40,8 @@ interface AudioContextValue {
   closePlayer: () => void;
   toggleFavoriteReciter: (id: number) => void;
   toggleFavoriteRadio: (id: number) => void;
+  downloadSurahOffline: (reciter: Reciter, moshaf: Moshaf, surahId: number) => Promise<void>;
+  deleteOfflineSurah: (url: string) => Promise<void>;
 }
 
 const AudioContext = createContext<AudioContextValue | null>(null);
@@ -39,6 +52,8 @@ const FAV_RADIOS_KEY = 'sakina_fav_radios_v1';
 
 export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const activeObjectUrlRef = useRef<string | null>(null);
+
   const [track, setTrack] = useState<ActiveTrack | null>(() => {
     try {
       const saved = localStorage.getItem(LAST_TRACK_KEY);
@@ -49,6 +64,7 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   });
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
+  const [isPlayingOffline, setIsPlayingOffline] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -56,6 +72,9 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [repeatMode, setRepeatMode] = useState<RepeatMode>('next');
   const [sleepSecondsLeft, setSleepSecondsLeft] = useState<number | null>(null);
   const [isExpanded, setIsExpanded] = useState(false);
+
+  const [offlineTracks, setOfflineTracks] = useState<OfflineAudioMeta[]>(() => listOfflineTracks());
+  const [downloadingUrls, setDownloadingUrls] = useState<string[]>([]);
 
   const [favoriteReciterIds, setFavoriteReciterIds] = useState<number[]>(() => {
     try {
@@ -78,45 +97,70 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const repeatModeRef = useRef(repeatMode);
   repeatModeRef.current = repeatMode;
 
-  const startTrack = useCallback((nextTrack: ActiveTrack, autoplay = true) => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    setError(null);
-    setTrack(nextTrack);
-    try {
-      localStorage.setItem(LAST_TRACK_KEY, JSON.stringify(nextTrack));
-    } catch {
-      // ignore
+  const revokeObjectUrl = () => {
+    if (activeObjectUrlRef.current) {
+      URL.revokeObjectURL(activeObjectUrlRef.current);
+      activeObjectUrlRef.current = null;
     }
-    setCurrentTime(0);
-    setDuration(0);
-    audio.src = nextTrack.url;
-    audio.playbackRate = nextTrack.type === 'radio' ? 1 : playbackRate;
+  };
 
-    if ('mediaSession' in navigator) {
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: nextTrack.title,
-        artist: nextTrack.subtitle,
-        album: 'تطبيق سكينة',
-        artwork: [{ src: './icon-512.jpg', sizes: '512x512', type: 'image/jpeg' }],
-      });
-    }
+  const startTrack = useCallback(
+    async (nextTrack: ActiveTrack, autoplay = true) => {
+      const audio = audioRef.current;
+      if (!audio) return;
+      setError(null);
+      setTrack(nextTrack);
+      try {
+        localStorage.setItem(LAST_TRACK_KEY, JSON.stringify(nextTrack));
+      } catch {
+        // ignore
+      }
+      setCurrentTime(0);
+      setDuration(0);
 
-    if (autoplay) {
-      setIsBuffering(true);
-      audio
-        .play()
-        .then(() => {
-          setIsPlaying(true);
-          setIsBuffering(false);
-        })
-        .catch(() => {
-          setIsPlaying(false);
-          setIsBuffering(false);
-          setError('اضغط تشغيل لبدء الصوت');
+      revokeObjectUrl();
+      let resolvedSrc = nextTrack.url;
+      let offlineHit = false;
+
+      if (nextTrack.type === 'surah') {
+        const cachedBlobUrl = await getOfflinePlaybackUrl(nextTrack.url);
+        if (cachedBlobUrl) {
+          activeObjectUrlRef.current = cachedBlobUrl;
+          resolvedSrc = cachedBlobUrl;
+          offlineHit = true;
+        }
+      }
+
+      setIsPlayingOffline(offlineHit);
+      audio.src = resolvedSrc;
+      audio.playbackRate = nextTrack.type === 'radio' ? 1 : playbackRate;
+
+      if ('mediaSession' in navigator) {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: nextTrack.title,
+          artist: nextTrack.subtitle,
+          album: 'تطبيق سكينة',
+          artwork: [{ src: './icon-512.jpg', sizes: '512x512', type: 'image/jpeg' }],
         });
-    }
-  }, [playbackRate]);
+      }
+
+      if (autoplay) {
+        setIsBuffering(!offlineHit);
+        audio
+          .play()
+          .then(() => {
+            setIsPlaying(true);
+            setIsBuffering(false);
+          })
+          .catch(() => {
+            setIsPlaying(false);
+            setIsBuffering(false);
+            setError('اضغط تشغيل لبدء الصوت');
+          });
+      }
+    },
+    [playbackRate]
+  );
 
   const playSurah = useCallback(
     (reciter: Reciter, moshaf: Moshaf, surahId: number) => {
@@ -126,7 +170,7 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         .map((n) => parseInt(n.trim(), 10))
         .filter((n) => !Number.isNaN(n));
 
-      startTrack({
+      void startTrack({
         type: 'surah',
         title: surah ? `سورة ${surah.name}` : `سورة ${surahId}`,
         subtitle: `${reciter.name} • ${moshaf.name}`,
@@ -143,9 +187,28 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [startTrack]
   );
 
+  const playOfflineTrack = useCallback(
+    (meta: OfflineAudioMeta) => {
+      void startTrack({
+        type: 'surah',
+        title: `سورة ${meta.surahName}`,
+        subtitle: `${meta.reciterName} • محفوظ بدون إنترنت`,
+        url: meta.url,
+        surahId: meta.surahId,
+        reciterId: meta.reciterId,
+        reciterName: meta.reciterName,
+        moshafId: meta.moshafId,
+        moshafName: meta.moshafName,
+        server: meta.server,
+        availableSurahs: [meta.surahId],
+      });
+    },
+    [startTrack]
+  );
+
   const playRadio = useCallback(
     (radio: RadioStation) => {
-      startTrack({
+      void startTrack({
         type: 'radio',
         title: radio.name,
         subtitle: 'بث إذاعي مباشر • MP3Quran',
@@ -167,7 +230,7 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (nextIdx < 0 || nextIdx >= cur.availableSurahs.length) return;
       const nextSurahId = cur.availableSurahs[nextIdx];
       const surah = getSurahById(nextSurahId);
-      startTrack({
+      void startTrack({
         ...cur,
         surahId: nextSurahId,
         title: surah ? `سورة ${surah.name}` : `سورة ${nextSurahId}`,
@@ -184,7 +247,7 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const audio = audioRef.current;
     if (!audio || !trackRef.current) return;
     if (!audio.src) {
-      startTrack(trackRef.current, true);
+      void startTrack(trackRef.current, true);
       return;
     }
     if (audio.paused) {
@@ -236,8 +299,10 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       audio.removeAttribute('src');
       audio.load();
     }
+    revokeObjectUrl();
     setIsPlaying(false);
     setIsBuffering(false);
+    setIsPlayingOffline(false);
     setIsExpanded(false);
     setTrack(null);
   }, []);
@@ -266,7 +331,32 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
   }, []);
 
-  // Initialize hidden audio element listeners
+  const downloadSurahOffline = useCallback(async (reciter: Reciter, moshaf: Moshaf, surahId: number) => {
+    const surah = getSurahById(surahId);
+    const url = buildSurahAudioUrl(moshaf.server, surahId);
+    setDownloadingUrls((prev) => (prev.includes(url) ? prev : [...prev, url]));
+    try {
+      await saveTrackOffline({
+        url,
+        surahId,
+        surahName: surah?.name || String(surahId),
+        reciterId: reciter.id,
+        reciterName: reciter.name,
+        moshafId: moshaf.id,
+        moshafName: moshaf.name,
+        server: moshaf.server,
+      });
+      setOfflineTracks(listOfflineTracks());
+    } finally {
+      setDownloadingUrls((prev) => prev.filter((u) => u !== url));
+    }
+  }, []);
+
+  const deleteOfflineSurah = useCallback(async (url: string) => {
+    await removeOfflineTrack(url);
+    setOfflineTracks(listOfflineTracks());
+  }, []);
+
   useEffect(() => {
     const audio = new Audio();
     audio.preload = 'metadata';
@@ -310,6 +400,7 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     return () => {
       audio.pause();
+      revokeObjectUrl();
       audio.removeEventListener('timeupdate', onTimeUpdate);
       audio.removeEventListener('loadedmetadata', onLoadedMeta);
       audio.removeEventListener('waiting', onWaiting);
@@ -320,7 +411,6 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, [jumpRelativeSurah]);
 
-  // Sleep timer countdown
   useEffect(() => {
     if (sleepSecondsLeft === null) return;
     const timer = window.setInterval(() => {
@@ -345,6 +435,7 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         track,
         isPlaying,
         isBuffering,
+        isPlayingOffline,
         error,
         currentTime,
         duration,
@@ -354,7 +445,10 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         isExpanded,
         favoriteReciterIds,
         favoriteRadioIds,
+        offlineTracks,
+        downloadingUrls,
         playSurah,
+        playOfflineTrack,
         playRadio,
         togglePlay,
         seekTo,
@@ -368,6 +462,8 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         closePlayer,
         toggleFavoriteReciter,
         toggleFavoriteRadio,
+        downloadSurahOffline,
+        deleteOfflineSurah,
       }}
     >
       {children}

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   BookOpen,
   Compass,
+  Contrast,
   Headphones,
   Home,
   Moon,
@@ -10,7 +11,7 @@ import {
 } from 'lucide-react';
 import { AudioPlayerBar } from './components/AudioPlayerBar';
 import { AdhkarView } from './components/AdhkarView';
-import { HomeView } from './components/HomeView';
+import { HomeView, type KhatmahState } from './components/HomeView';
 import { MisbahaPrayersView } from './components/MisbahaPrayersView';
 import { MushafView } from './components/MushafView';
 import { QuranAudioView } from './components/QuranAudioView';
@@ -19,10 +20,13 @@ import { ARAB_CITIES, DEFAULT_CITY } from './data/cities';
 import { fetchPrayerTimesByCoords, fetchPrayerTimesForCity } from './services/api';
 import type { AdhkarCollection, CityOption, PrayerDataResponse, TabId } from './types';
 
+type ThemeMode = 'light' | 'dark' | 'oled';
+
 const CITY_STORAGE_KEY = 'sakina_city_id_v1';
 const THEME_STORAGE_KEY = 'sakina_theme_v1';
 const LAST_SURAH_KEY = 'sakina_last_surah_v1';
 const ADHKAR_PROGRESS_KEY = 'sakina_adhkar_progress_v1';
+const KHATMAH_STORAGE_KEY = 'sakina_khatmah_v1';
 
 interface StoredAdhkarProgress {
   date: string;
@@ -41,12 +45,37 @@ function loadTodayAdhkarProgress(): Record<string, number> {
   }
 }
 
+function loadKhatmahState(): KhatmahState {
+  const today = new Date().toISOString().slice(0, 10);
+  try {
+    const raw = localStorage.getItem(KHATMAH_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as KhatmahState;
+      return {
+        ...parsed,
+        todayPages: parsed.todayDate === today ? parsed.todayPages : 0,
+        todayDate: today,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return {
+    currentPage: 1,
+    dailyGoalPages: 20,
+    todayPages: 0,
+    todayDate: today,
+    streakDays: 0,
+    lastCompletedDate: null,
+  };
+}
+
 const SakinaAppShell: React.FC = () => {
   const { track } = useAudio();
   const [activeTab, setActiveTab] = useState<TabId>('home');
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+  const [theme, setTheme] = useState<ThemeMode>(() => {
     const saved = localStorage.getItem(THEME_STORAGE_KEY);
-    if (saved === 'dark' || saved === 'light') return saved;
+    if (saved === 'dark' || saved === 'light' || saved === 'oled') return saved;
     return 'light';
   });
 
@@ -64,6 +93,8 @@ const SakinaAppShell: React.FC = () => {
     return saved >= 1 && saved <= 114 ? saved : 18;
   });
 
+  const [khatmah, setKhatmah] = useState<KhatmahState>(() => loadKhatmahState());
+
   const [pendingSurahId, setPendingSurahId] = useState<number | null>(null);
   const [pendingAdhkarId, setPendingAdhkarId] = useState<string | null>(null);
   const [toolsSubTab, setToolsSubTab] = useState<'misbaha' | 'prayers'>('misbaha');
@@ -72,19 +103,16 @@ const SakinaAppShell: React.FC = () => {
     loadTodayAdhkarProgress()
   );
 
-  // Sync theme attribute on root
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem(THEME_STORAGE_KEY, theme);
   }, [theme]);
 
-  // 1-second live clock for prayer countdown
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 1000);
     return () => window.clearInterval(timer);
   }, []);
 
-  // Load Umm Al-Qura prayer times for selected city
   useEffect(() => {
     let mounted = true;
     fetchPrayerTimesForCity(city).then((data) => {
@@ -94,6 +122,62 @@ const SakinaAppShell: React.FC = () => {
       mounted = false;
     };
   }, [city]);
+
+  const cycleTheme = useCallback(() => {
+    setTheme((t) => (t === 'light' ? 'dark' : t === 'dark' ? 'oled' : 'light'));
+  }, []);
+
+  const persistKhatmah = useCallback((next: KhatmahState) => {
+    setKhatmah(next);
+    try {
+      localStorage.setItem(KHATMAH_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleLogWirdPages = useCallback(
+    (pages: number) => {
+      const today = new Date().toISOString().slice(0, 10);
+      const baseToday = khatmah.todayDate === today ? khatmah.todayPages : 0;
+      const nextToday = baseToday + pages;
+      const nextPage = Math.min(604, khatmah.currentPage + pages);
+
+      let nextStreak = khatmah.streakDays;
+      let nextLastCompleted = khatmah.lastCompletedDate;
+      if (nextToday >= khatmah.dailyGoalPages && khatmah.lastCompletedDate !== today) {
+        nextStreak = khatmah.streakDays + 1;
+        nextLastCompleted = today;
+      }
+
+      persistKhatmah({
+        ...khatmah,
+        currentPage: nextPage,
+        todayPages: nextToday,
+        todayDate: today,
+        streakDays: nextStreak,
+        lastCompletedDate: nextLastCompleted,
+      });
+    },
+    [khatmah, persistKhatmah]
+  );
+
+  const handleChangeWirdGoal = useCallback(
+    (goalPages: number) => {
+      persistKhatmah({ ...khatmah, dailyGoalPages: goalPages });
+    },
+    [khatmah, persistKhatmah]
+  );
+
+  const handleResetKhatmah = useCallback(() => {
+    const today = new Date().toISOString().slice(0, 10);
+    persistKhatmah({
+      ...khatmah,
+      currentPage: 1,
+      todayPages: 0,
+      todayDate: today,
+    });
+  }, [khatmah, persistKhatmah]);
 
   const handleSelectCity = useCallback((nextCity: CityOption) => {
     setCity(nextCity);
@@ -160,10 +244,25 @@ const SakinaAppShell: React.FC = () => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
-  const handleLastReadChange = useCallback((surahId: number) => {
-    setLastReadSurahId(surahId);
-    localStorage.setItem(LAST_SURAH_KEY, String(surahId));
-  }, []);
+  const handleLastReadChange = useCallback(
+    (surahId: number, page?: number) => {
+      setLastReadSurahId(surahId);
+      localStorage.setItem(LAST_SURAH_KEY, String(surahId));
+      if (page && page > khatmah.currentPage) {
+        persistKhatmah({ ...khatmah, currentPage: page });
+      }
+    },
+    [khatmah, persistKhatmah]
+  );
+
+  const themeLabel =
+    theme === 'light' ? 'نهاري' : theme === 'dark' ? 'ليلي' : 'OLED أسود';
+
+  const renderThemeIcon = () => {
+    if (theme === 'light') return <Moon size={18} />;
+    if (theme === 'dark') return <Contrast size={18} />;
+    return <Sun size={18} />;
+  };
 
   const navItems: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
     { id: 'home', label: 'اليوم', icon: <Home size={20} /> },
@@ -204,15 +303,16 @@ const SakinaAppShell: React.FC = () => {
 
         <div className="sidebar-footer">
           <span style={{ fontSize: '0.82rem', color: 'var(--ink-muted)' }}>
-            {theme === 'dark' ? 'الوضع الليلي' : 'الوضع النهاري'}
+            المظهر: {themeLabel}
           </span>
           <button
             type="button"
             className="icon-btn"
-            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+            onClick={cycleTheme}
+            title="تبديل المظهر (نهاري / ليلي / OLED أسود)"
             aria-label="تبديل المظهر"
           >
-            {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
+            {renderThemeIcon()}
           </button>
         </div>
       </aside>
@@ -230,10 +330,11 @@ const SakinaAppShell: React.FC = () => {
         <button
           type="button"
           className="icon-btn"
-          onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-          aria-label="تبديل المظهر الليلي والنهاري"
+          onClick={cycleTheme}
+          title={`المظهر الحالي: ${themeLabel}`}
+          aria-label="تبديل المظهر"
         >
-          {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
+          {renderThemeIcon()}
         </button>
       </header>
 
@@ -246,6 +347,10 @@ const SakinaAppShell: React.FC = () => {
             now={now}
             lastReadSurahId={lastReadSurahId}
             adhkarProgress={adhkarProgress}
+            khatmah={khatmah}
+            onLogWirdPages={handleLogWirdPages}
+            onChangeWirdGoal={handleChangeWirdGoal}
+            onResetKhatmah={handleResetKhatmah}
             onNavigate={(tab) => {
               setActiveTab(tab);
               window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -290,10 +395,8 @@ const SakinaAppShell: React.FC = () => {
         )}
       </main>
 
-      {/* Persistent Global Audio Player */}
       <AudioPlayerBar />
 
-      {/* Mobile Bottom Tab Bar */}
       <nav className="bottom-nav" aria-label="شريط التنقل السفلي">
         {navItems.map((item) => (
           <button

@@ -4,31 +4,40 @@ import {
   Bookmark,
   BookOpen,
   Check,
+  ChevronDown,
   Copy,
   Headphones,
   Minus,
   Plus,
   Search,
   Sparkles,
+  SunMedium,
   X,
 } from 'lucide-react';
 import { useAudio } from '../context/AudioContext';
 import { FALLBACK_RECITERS } from '../data/fallbackReciters';
+import { JUZ_LIST } from '../data/juzData';
+import { useWakeLock } from '../hooks/useWakeLock';
 import {
+  fetchReciters,
   fetchSurahWithTafsir,
   normalizeArabic,
   searchQuranVerses,
   SUWAR_LIST,
 } from '../services/api';
-import type { AyahBookmark, AyahItem, SearchMatch, SurahTextData } from '../types';
+import type { AyahBookmark, AyahItem, Reciter, SearchMatch, SurahTextData } from '../types';
 
 interface MushafViewProps {
   initialSurahId: number | null;
   onClearInitialSurah: () => void;
-  onLastReadChange: (surahId: number) => void;
+  onLastReadChange: (surahId: number, page?: number) => void;
 }
 
+type PaperTheme = 'sepia' | 'light' | 'oled';
+
 const BOOKMARKS_KEY = 'sakina_ayah_bookmarks_v1';
+const PREFERRED_RECITER_KEY = 'sakina_mushaf_reciter_id_v1';
+const PAPER_THEME_KEY = 'sakina_mushaf_paper_v1';
 
 export const MushafView: React.FC<MushafViewProps> = ({
   initialSurahId,
@@ -36,7 +45,7 @@ export const MushafView: React.FC<MushafViewProps> = ({
   onLastReadChange,
 }) => {
   const { playSurah } = useAudio();
-  const [subTab, setSubTab] = useState<'index' | 'search' | 'bookmarks'>('index');
+  const [subTab, setSubTab] = useState<'index' | 'juz' | 'search' | 'bookmarks'>('index');
   const [surahFilter, setSurahFilter] = useState('');
   const [activeSurahId, setActiveSurahId] = useState<number | null>(initialSurahId);
   const [surahData, setSurahData] = useState<SurahTextData | null>(null);
@@ -44,10 +53,24 @@ export const MushafView: React.FC<MushafViewProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   const [readingMode, setReadingMode] = useState<'mushaf' | 'tafsir'>('mushaf');
+  const [paperTheme, setPaperTheme] = useState<PaperTheme>(() => {
+    const saved = localStorage.getItem(PAPER_THEME_KEY);
+    return saved === 'sepia' || saved === 'light' || saved === 'oled' ? saved : 'sepia';
+  });
+  const [keepAwake, setKeepAwake] = useState(true);
+
   const [fontSize, setFontSize] = useState<number>(() => {
     const saved = Number(localStorage.getItem('sakina_mushaf_font') || '26');
     return saved >= 18 && saved <= 40 ? saved : 26;
   });
+
+  // In-Mushaf Reciter Picker state
+  const [reciters, setReciters] = useState<Reciter[]>(FALLBACK_RECITERS);
+  const [selectedReciterId, setSelectedReciterId] = useState<number>(() => {
+    return Number(localStorage.getItem(PREFERRED_RECITER_KEY) || '102'); // ماهر المعيقلي default
+  });
+  const [showReciterPicker, setShowReciterPicker] = useState(false);
+  const [reciterQuery, setReciterQuery] = useState('');
 
   const [selectedAyah, setSelectedAyah] = useState<AyahItem | null>(null);
   const [copiedId, setCopiedId] = useState<number | null>(null);
@@ -65,6 +88,19 @@ export const MushafView: React.FC<MushafViewProps> = ({
     }
   });
 
+  // Screen Wake Lock while reading a Surah
+  const { isSupported: wakeSupported } = useWakeLock(Boolean(activeSurahId && keepAwake));
+
+  useEffect(() => {
+    let mounted = true;
+    fetchReciters().then((list) => {
+      if (mounted && list.length > 0) setReciters(list);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
   useEffect(() => {
     if (initialSurahId) {
       setActiveSurahId(initialSurahId);
@@ -77,7 +113,8 @@ export const MushafView: React.FC<MushafViewProps> = ({
     let mounted = true;
     setIsLoading(true);
     setError(null);
-    onLastReadChange(activeSurahId);
+    const meta = SUWAR_LIST.find((s) => s.id === activeSurahId);
+    onLastReadChange(activeSurahId, meta?.start_page);
 
     fetchSurahWithTafsir(activeSurahId)
       .then((data) => {
@@ -98,12 +135,27 @@ export const MushafView: React.FC<MushafViewProps> = ({
     };
   }, [activeSurahId, onLastReadChange]);
 
+  const activeReciter = useMemo(
+    () => reciters.find((r) => r.id === selectedReciterId) || reciters[0] || FALLBACK_RECITERS[0],
+    [reciters, selectedReciterId]
+  );
+
+  const filteredReciters = useMemo(() => {
+    const q = normalizeArabic(reciterQuery);
+    return reciters.filter((r) => !q || normalizeArabic(r.name).includes(q));
+  }, [reciters, reciterQuery]);
+
   const adjustFont = (delta: number) => {
     setFontSize((prev) => {
       const next = Math.max(18, Math.min(38, prev + delta));
       localStorage.setItem('sakina_mushaf_font', String(next));
       return next;
     });
+  };
+
+  const changePaperTheme = (next: PaperTheme) => {
+    setPaperTheme(next);
+    localStorage.setItem(PAPER_THEME_KEY, next);
   };
 
   const toggleBookmark = (ayah: AyahItem) => {
@@ -159,6 +211,13 @@ export const MushafView: React.FC<MushafViewProps> = ({
     );
   }, [surahFilter]);
 
+  const paperClass =
+    paperTheme === 'sepia'
+      ? 'mushaf-paper-sepia'
+      : paperTheme === 'oled'
+      ? 'mushaf-paper-oled'
+      : 'mushaf-paper-light';
+
   // Reader View for an Active Surah
   if (activeSurahId) {
     const meta = SUWAR_LIST.find((s) => s.id === activeSurahId);
@@ -173,8 +232,8 @@ export const MushafView: React.FC<MushafViewProps> = ({
             flexWrap: 'wrap',
             alignItems: 'center',
             justifyContent: 'space-between',
-            gap: 10,
-            marginBottom: 14,
+            gap: 8,
+            marginBottom: 12,
           }}
         >
           <button
@@ -186,86 +245,141 @@ export const MushafView: React.FC<MushafViewProps> = ({
             }}
           >
             <ArrowRight size={17} />
-            <span>فهرس السور</span>
+            <span>الفهرس</span>
           </button>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            {/* In-Mushaf Reciter Picker + Listen */}
             <button
               type="button"
               className="btn-soft"
-              onClick={() => {
-                const defaultReciter = FALLBACK_RECITERS[0];
-                playSurah(defaultReciter, defaultReciter.moshaf[0], activeSurahId);
-              }}
-              title="استماع للسورة بصوت ماهر المعيقلي"
+              style={{ padding: '8px 12px', fontSize: '0.82rem' }}
+              onClick={() => setShowReciterPicker(true)}
+              title="اختيار القارئ"
             >
-              <Headphones size={16} />
-              <span>استماع</span>
+              <span>{activeReciter.name}</span>
+              <ChevronDown size={14} />
             </button>
             <button
               type="button"
+              className="btn-primary"
+              style={{ padding: '8px 13px', fontSize: '0.82rem' }}
+              onClick={() => {
+                const moshaf = activeReciter.moshaf[0];
+                if (moshaf) playSurah(activeReciter, moshaf, activeSurahId);
+              }}
+            >
+              <Headphones size={15} />
+              <span>استماع</span>
+            </button>
+            {wakeSupported && (
+              <button
+                type="button"
+                className={`icon-btn ${keepAwake ? 'active' : ''}`}
+                style={{ width: 35, height: 35 }}
+                onClick={() => setKeepAwake((v) => !v)}
+                title={keepAwake ? 'منع انطفاء الشاشة مفعّل' : 'تفعيل منع انطفاء الشاشة'}
+              >
+                <SunMedium size={15} />
+              </button>
+            )}
+            <button
+              type="button"
               className="icon-btn"
-              style={{ width: 36, height: 36 }}
+              style={{ width: 35, height: 35 }}
               onClick={() => adjustFont(-2)}
               aria-label="تصغير الخط"
             >
-              <Minus size={15} />
+              <Minus size={14} />
             </button>
             <button
               type="button"
               className="icon-btn"
-              style={{ width: 36, height: 36 }}
+              style={{ width: 35, height: 35 }}
               onClick={() => adjustFont(2)}
               aria-label="تكبير الخط"
             >
-              <Plus size={15} />
+              <Plus size={14} />
             </button>
           </div>
         </div>
 
-        {/* Reading Mode Toggle */}
-        <div className="segmented-tabs" style={{ marginBottom: 16 }}>
-          <button
-            type="button"
-            className={`segmented-tab ${readingMode === 'mushaf' ? 'active' : ''}`}
-            onClick={() => setReadingMode('mushaf')}
-          >
-            وضع المصحف المتصل
-          </button>
-          <button
-            type="button"
-            className={`segmented-tab ${readingMode === 'tafsir' ? 'active' : ''}`}
-            onClick={() => setReadingMode('tafsir')}
-          >
-            الآيات مع التفسير الميسر
-          </button>
+        {/* Reading Mode + 3 Paper Themes Bar */}
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            marginBottom: 14,
+          }}
+        >
+          <div className="segmented-tabs" style={{ flex: 1, minWidth: 220 }}>
+            <button
+              type="button"
+              className={`segmented-tab ${readingMode === 'mushaf' ? 'active' : ''}`}
+              onClick={() => setReadingMode('mushaf')}
+            >
+              المصحف المتصل
+            </button>
+            <button
+              type="button"
+              className={`segmented-tab ${readingMode === 'tafsir' ? 'active' : ''}`}
+              onClick={() => setReadingMode('tafsir')}
+            >
+              مع التفسير الميسر
+            </button>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button
+              type="button"
+              className={`chip ${paperTheme === 'sepia' ? 'active' : ''}`}
+              style={{ padding: '6px 11px', fontSize: '0.78rem' }}
+              onClick={() => changePaperTheme('sepia')}
+            >
+              ورق كريمي
+            </button>
+            <button
+              type="button"
+              className={`chip ${paperTheme === 'light' ? 'active' : ''}`}
+              style={{ padding: '6px 11px', fontSize: '0.78rem' }}
+              onClick={() => changePaperTheme('light')}
+            >
+              أبيض
+            </button>
+            <button
+              type="button"
+              className={`chip ${paperTheme === 'oled' ? 'active' : ''}`}
+              style={{ padding: '6px 11px', fontSize: '0.78rem' }}
+              onClick={() => changePaperTheme('oled')}
+            >
+              OLED أسود
+            </button>
+          </div>
         </div>
 
         {/* Surah Header Banner */}
         <div
-          className="card"
-          style={{
-            textAlign: 'center',
-            marginBottom: 16,
-            background: 'var(--bg-elevated)',
-            borderColor: 'var(--border-strong)',
-          }}
+          className={`card ${paperClass}`}
+          style={{ textAlign: 'center', marginBottom: 14, padding: '18px 16px' }}
         >
           <div style={{ fontSize: '0.8rem', color: 'var(--gold)', fontWeight: 600, marginBottom: 4 }}>
-            {meta?.makkia === 1 ? 'سورة مكية' : 'سورة مدنية'} • {surahData?.numberOfAyahs || '...'} آية
+            {meta?.makkia === 1 ? 'سورة مكية' : 'سورة مدنية'} • {surahData?.numberOfAyahs || '...'} آية • صفحة {meta?.start_page}
           </div>
           <h1
             style={{
               margin: 0,
               fontFamily: 'var(--font-quran)',
               fontSize: '2rem',
-              color: 'var(--emerald)',
+              color: paperTheme === 'oled' ? 'var(--gold-bright)' : 'var(--emerald)',
             }}
           >
             {surahData?.name || `سورة ${meta?.name}`}
           </h1>
-          <p style={{ margin: '6px 0 0', fontSize: '0.8rem', color: 'var(--ink-muted)' }}>
-            اضغط على أي آية لقراءة التفسير الميسر أو حفظها في العلامات
+          <p style={{ margin: '6px 0 0', fontSize: '0.78rem', opacity: 0.72 }}>
+            اضغط على أي آية لقراءة التفسير الميسر أو حفظ علامة مرجعية
           </p>
         </div>
 
@@ -290,7 +404,7 @@ export const MushafView: React.FC<MushafViewProps> = ({
         {!isLoading && !error && surahData && (
           <>
             {readingMode === 'mushaf' ? (
-              <div className="card" style={{ padding: '22px 20px' }}>
+              <div className={`card ${paperClass}`} style={{ padding: '24px 20px' }}>
                 {showBismillah && (
                   <div className="bismillah-header">بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ</div>
                 )}
@@ -310,7 +424,7 @@ export const MushafView: React.FC<MushafViewProps> = ({
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                 {showBismillah && (
-                  <div className="card" style={{ padding: '12px 16px' }}>
+                  <div className={`card ${paperClass}`} style={{ padding: '12px 16px' }}>
                     <div className="bismillah-header" style={{ margin: 0, borderBottom: 'none', padding: 6 }}>
                       بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ
                     </div>
@@ -321,7 +435,7 @@ export const MushafView: React.FC<MushafViewProps> = ({
                     (b) => b.surahId === surahData.surahId && b.ayahNumberInSurah === ayah.numberInSurah
                   );
                   return (
-                    <div key={ayah.number} className="card" style={{ padding: '18px 18px' }}>
+                    <div key={ayah.number} className={`card ${paperClass}`} style={{ padding: '18px 18px' }}>
                       <div
                         className="quran-text"
                         style={{ fontSize: `${fontSize}px`, marginBottom: 12, textAlign: 'right' }}
@@ -338,23 +452,15 @@ export const MushafView: React.FC<MushafViewProps> = ({
                         </div>
                       )}
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                        <span style={{ fontSize: '0.76rem', color: 'var(--ink-muted)' }}>
+                        <span style={{ fontSize: '0.76rem', opacity: 0.7 }}>
                           الجزء {ayah.juz} • صفحة {ayah.page}
                         </span>
                         <div style={{ display: 'flex', gap: 6 }}>
-                          <button
-                            type="button"
-                            className="btn-ghost"
-                            onClick={() => copyAyah(ayah)}
-                          >
+                          <button type="button" className="btn-ghost" onClick={() => copyAyah(ayah)}>
                             {copiedId === ayah.number ? <Check size={15} color="var(--emerald)" /> : <Copy size={15} />}
                             <span>{copiedId === ayah.number ? 'تم النسخ' : 'نسخ'}</span>
                           </button>
-                          <button
-                            type="button"
-                            className="btn-ghost"
-                            onClick={() => toggleBookmark(ayah)}
-                          >
+                          <button type="button" className="btn-ghost" onClick={() => toggleBookmark(ayah)}>
                             <Bookmark
                               size={15}
                               color={isBookmarked ? 'var(--gold)' : undefined}
@@ -404,6 +510,65 @@ export const MushafView: React.FC<MushafViewProps> = ({
           </>
         )}
 
+        {/* In-Mushaf Reciter Picker Modal */}
+        {showReciterPicker && (
+          <div className="sheet-backdrop" onClick={() => setShowReciterPicker(false)}>
+            <div className="sheet-panel" onClick={(e) => e.stopPropagation()}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
+                <h2 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 700 }}>اختر القارئ للاستماع داخل المصحف</h2>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ width: 34, height: 34 }}
+                  onClick={() => setShowReciterPicker(false)}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <div className="search-box" style={{ marginBottom: 12 }}>
+                <Search size={17} />
+                <input
+                  type="text"
+                  className="search-input"
+                  placeholder="ابحث عن شيخك المفضل..."
+                  value={reciterQuery}
+                  onChange={(e) => setReciterQuery(e.target.value)}
+                />
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: '52dvh', overflowY: 'auto' }}>
+                {filteredReciters.slice(0, 60).map((r) => {
+                  const isSel = r.id === activeReciter.id;
+                  return (
+                    <button
+                      key={r.id}
+                      type="button"
+                      className="surah-row"
+                      style={{
+                        textAlign: 'right',
+                        borderColor: isSel ? 'var(--emerald)' : undefined,
+                        background: isSel ? 'var(--emerald-soft)' : undefined,
+                      }}
+                      onClick={() => {
+                        setSelectedReciterId(r.id);
+                        localStorage.setItem(PREFERRED_RECITER_KEY, String(r.id));
+                        setShowReciterPicker(false);
+                        const m = r.moshaf[0];
+                        if (m && activeSurahId) playSurah(r, m, activeSurahId);
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontWeight: 700, fontSize: '0.94rem' }}>{r.name}</div>
+                        <div style={{ fontSize: '0.76rem', color: 'var(--ink-muted)' }}>{r.moshaf[0]?.name}</div>
+                      </div>
+                      {isSel && <Check size={17} color="var(--emerald)" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Ayah Tafsir & Actions Drawer */}
         {selectedAyah && surahData && (
           <div className="sheet-backdrop" onClick={() => setSelectedAyah(null)}>
@@ -422,10 +587,7 @@ export const MushafView: React.FC<MushafViewProps> = ({
                 </button>
               </div>
 
-              <div
-                className="quran-text"
-                style={{ fontSize: '1.5rem', textAlign: 'right', marginBottom: 16 }}
-              >
+              <div className="quran-text" style={{ fontSize: '1.5rem', textAlign: 'right', marginBottom: 16 }}>
                 {selectedAyah.text}
               </div>
 
@@ -470,7 +632,7 @@ export const MushafView: React.FC<MushafViewProps> = ({
       <div style={{ marginBottom: 16 }}>
         <h1 style={{ margin: '0 0 4px', fontSize: '1.45rem', fontWeight: 700 }}>المصحف الشريف</h1>
         <p style={{ margin: 0, fontSize: '0.86rem', color: 'var(--ink-secondary)' }}>
-          الرسم العثماني مع التفسير الميسر والبحث الفوري في آيات القرآن الكريم
+          114 سورة و30 جزءاً بالرسم العثماني مع التفسير الميسر و3 ألوان للقراءة
         </p>
       </div>
 
@@ -480,14 +642,21 @@ export const MushafView: React.FC<MushafViewProps> = ({
           className={`segmented-tab ${subTab === 'index' ? 'active' : ''}`}
           onClick={() => setSubTab('index')}
         >
-          السور (114)
+          السور
+        </button>
+        <button
+          type="button"
+          className={`segmented-tab ${subTab === 'juz' ? 'active' : ''}`}
+          onClick={() => setSubTab('juz')}
+        >
+          الأجزاء (30)
         </button>
         <button
           type="button"
           className={`segmented-tab ${subTab === 'search' ? 'active' : ''}`}
           onClick={() => setSubTab('search')}
         >
-          بحث في الآيات
+          بحث
         </button>
         <button
           type="button"
@@ -532,6 +701,34 @@ export const MushafView: React.FC<MushafViewProps> = ({
             ))}
           </div>
         </>
+      )}
+
+      {subTab === 'juz' && (
+        <div className="grid-2 stack-mobile">
+          {JUZ_LIST.map((j) => (
+            <div
+              key={j.juz}
+              className="surah-row card-interactive"
+              onClick={() => setActiveSurahId(j.startSurahId)}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                <div
+                  className="surah-number-diamond"
+                  style={{ background: 'var(--gold-soft)', color: 'var(--gold)' }}
+                >
+                  {j.juz}
+                </div>
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: '0.98rem' }}>{j.nameAr}</div>
+                  <div style={{ fontSize: '0.78rem', color: 'var(--ink-muted)' }}>
+                    يبدأ من سورة {j.startSurahName} (آية {j.startAyah}) • صفحة {j.startPage}
+                  </div>
+                </div>
+              </div>
+              <BookOpen size={17} color="var(--emerald)" />
+            </div>
+          ))}
+        </div>
       )}
 
       {subTab === 'search' && (

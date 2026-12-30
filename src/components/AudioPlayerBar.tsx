@@ -33,6 +33,7 @@ export const AudioPlayerBar: React.FC = () => {
     track,
     isPlaying,
     isBuffering,
+    isPlayingOffline,
     error,
     currentTime,
     duration,
@@ -158,7 +159,11 @@ export const AudioPlayerBar: React.FC = () => {
           <div className="sheet-panel" onClick={(e) => e.stopPropagation()}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 18 }}>
               <span className="live-tag">
-                {track.type === 'radio' ? 'بث مباشر' : 'تلاوة صوتية • MP3Quran'}
+                {track.type === 'radio'
+                  ? 'بث مباشر'
+                  : isPlayingOffline
+                  ? 'محفوظ بدون إنترنت ✓'
+                  : 'تلاوة صوتية • MP3Quran'}
               </span>
               <button
                 type="button"
